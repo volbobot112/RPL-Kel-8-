@@ -122,6 +122,7 @@ const ROLE_LABELS = {
   admin: "Admin Prodi",
 };
 const ROLE_COLORS = { penanya: "#2563EB", tutor: "#0D9488", dosen: "#EA580C", admin: "#059669" };
+const LABEL_PENGESAH = { penanya: "Penanya", tutor: "Peer Tutor", dosen: "Dosen", admin: "Admin" };
 const NAMA_AKUN_DIHAPUS = "Akun Dihapus";
 
 function buatInisial(nama) {
@@ -182,9 +183,10 @@ async function ambil(query) {
 
 async function muatSemuaData() {
   const uid = appState.currentUserId;
-  const [profil, pertanyaan, jawaban, revisi, rating, pribadi, bimbingan, notifikasi] = await Promise.all([
+  const [profil, pertanyaan, lanjutan, jawaban, revisi, rating, pribadi, bimbingan, notifikasi] = await Promise.all([
     ambil(db.from("profiles").select("*").order("created_at")),
     ambil(db.from("questions").select("*").order("created_at", { ascending: false })),
+    ambil(db.from("question_followups").select("*").order("created_at")),
     ambil(db.from("answers").select("*").order("created_at")),
     ambil(db.from("answer_revisions").select("*").order("created_at")),
     ambil(db.from("ratings").select("*").order("created_at")),
@@ -213,6 +215,10 @@ async function muatSemuaData() {
     authorId: q.author_id, author: nama(q.author_id), authorRole: peran(q.author_id),
     createdAt: formatWaktu(q.created_at), views: q.views, status: q.status,
     code: q.code, codeLang: bahasaAman(q.code_lang),
+    followups: lanjutan.filter(f => f.question_id === q.id).map(f => ({
+      id: f.id, body: f.body, code: f.code, codeLang: bahasaAman(f.code_lang),
+      author: nama(f.author_id), waktu: Date.parse(f.created_at), createdAt: formatWaktu(f.created_at),
+    })),
     ratings: rating.filter(r => r.question_id === q.id).map(r => ({
       userId: r.user_id, userName: nama(r.user_id), answerId: r.answer_id,
       stars: r.stars, reason: r.reason, createdAt: formatWaktu(r.created_at),
@@ -221,7 +227,8 @@ async function muatSemuaData() {
       id: a.id, body: a.body, code: a.code, codeLang: bahasaAman(a.code_lang),
       authorId: a.author_id, author: nama(a.author_id), authorRole: peran(a.author_id),
       isTutor: peran(a.author_id) === "tutor",
-      verificationStatus: a.verification_status, isAccepted: a.is_accepted,
+      verificationStatus: a.verification_status, isAccepted: a.is_accepted, waktu: Date.parse(a.created_at),
+      acceptedBy: a.accepted_by ? `${nama(a.accepted_by)} (${LABEL_PENGESAH[peran(a.accepted_by)]})` : "",
       verifier: a.verifier_id ? nama(a.verifier_id) : null, verifiedAt: formatWaktu(a.verified_at),
       postNote: a.post_note, revisionNote: a.revision_note,
       revisions: revisi.filter(r => r.answer_id === a.id).map(r => ({
@@ -487,11 +494,17 @@ async function mulaiAplikasi() {
   render();
 }
 
+// Thread yang dibuka lagi oleh penanya dibedakan dari yang belum pernah dijawab
+function statusTampil(q) {
+  return q.status === "open" && q.answers.length > 0 ? "lanjutan" : q.status;
+}
+
 function renderStatusBadge(statusValue) {
   const statusMap = {
-    solved: { label: "Solusi Terverifikasi", i: "checkCircle", fg: "var(--success)", bg: "var(--successSoft)" },
-    answered: { label: "Menunggu verifikasi", i: "messageSquare", fg: "var(--accentYellowText)", bg: "var(--accentYellowSoft)" },
+    solved: { label: "Selesai", i: "checkCircle", fg: "var(--success)", bg: "var(--successSoft)" },
+    answered: { label: "Menunggu pengesahan", i: "messageSquare", fg: "var(--accentYellowText)", bg: "var(--accentYellowSoft)" },
     open: { label: "Belum dijawab", i: "sparkles", fg: "var(--accent)", bg: "var(--accentSoft)" },
+    lanjutan: { label: "Ada pertanyaan lanjutan", i: "messageSquare", fg: "var(--accent)", bg: "var(--accentSoft)" },
   };
   const cfg = statusMap[statusValue] || statusMap.open;
   return `<span class="status-badge" style="background:${cfg.bg};color:${cfg.fg};border:1px solid currentColor">${renderIcon(cfg.i, { size: 13, strokeWidth: 2.2 })} ${cfg.label}</span>`;
@@ -1235,7 +1248,7 @@ function renderQuestionCard(questionItem) {
         <h3 class="question-title">${escapeHtml(questionItem.title)}</h3>
         <p class="question-excerpt">${escapeHtml(excerpt)}</p>
         <div class="question-meta">
-          ${renderStatusBadge(questionItem.status)}
+          ${renderStatusBadge(statusTampil(questionItem))}
           ${tagSpans}
           <span class="meta-fill"></span>
           <span class="meta-stat">${renderIcon("messageSquare", { size: 13 })} ${questionItem.answers.length}</span>
@@ -1308,11 +1321,11 @@ function renderHomeTutee(user) {
 
         <div class="stat-card">
           <div class="stat-card-header">
-            <span class="stat-card-label">Solusi Terverifikasi</span>
+            <span class="stat-card-label">Pertanyaan Selesai</span>
             <div class="stat-card-icon green">${renderIcon("checkCircle", { size: 18 })}</div>
           </div>
           <div class="stat-card-val" style="color:var(--success)">${mySolvedCount}</div>
-          <div class="stat-card-desc">Telah disahkan dosen pengampu</div>
+          <div class="stat-card-desc">Disahkan penanya, dosen, atau admin</div>
         </div>
 
         <div class="stat-card">
@@ -1701,7 +1714,7 @@ function renderHomeAdmin(user) {
   const totalQuestions = baseQuestions.length;
   const openQuestions = baseQuestions.filter(q => q.status === "open" || q.answers.length === 0);
   const pendingQuestions = baseQuestions.filter(q => (q.status === "answered" || q.answers.some(a => a.verificationStatus === "pending" || a.verificationStatus === "needs_revision")) && q.status !== "solved");
-  const solvedQuestions = baseQuestions.filter(q => q.status === "solved" || q.answers.some(a => a.verificationStatus === "verified" && a.isAccepted));
+  const solvedQuestions = baseQuestions.filter(q => q.status === "solved");
 
   let tabBodyHtml = "";
 
@@ -1853,7 +1866,7 @@ function renderHomeAdmin(user) {
           if (currentActionFilter === "role_change") return ["UBAH_ROLE", "CABUT_ROLE_TUTOR", "VERIFIKASI_TUTOR", "TOLAK_TUTOR"].includes(act);
           if (currentActionFilter === "delete_user") return act === "HAPUS_AKUN";
         } else if (activeSubTab === "forum_academic") {
-          if (currentActionFilter === "questions") return act === "AJUKAN_PERTANYAAN";
+          if (currentActionFilter === "questions") return act === "AJUKAN_PERTANYAAN" || act === "PERTANYAAN_LANJUTAN";
           if (currentActionFilter === "answers") return act === "KIRIM_JAWABAN";
           if (currentActionFilter === "verifications") return act === "VERIFIKASI_SOLUSI" || act === "TANDAI_SOLUSI";
           if (currentActionFilter === "revisions") return act === "MINTA_REVISI" || act === "KIRIM_REVISI";
@@ -2004,7 +2017,7 @@ function renderHomeAdmin(user) {
         emptyMessage = `Belum ada pertanyaan koding yang menggunakan topik <strong>#${escapeHtml(appState.activeTag)}</strong>.`;
         emptyCta = `<div style="margin-top:12px"><button class="btn-primary" data-action="sidebar-set-tag" data-tag="semua" style="padding:6px 14px;font-size:12px">Tampilkan Seluruh Topik (${totalAllQuestions} Pertanyaan)</button></div>`;
       } else if (contentFilter === "open") {
-        emptyMessage = `Semua pertanyaan bertopik <strong>#${escapeHtml(appState.activeTag)}</strong> sudah memiliki usulan solusi koding dari tutor (0 belum dijawab). Silakan periksa tab <strong>Menunggu Verifikasi (${pendingQuestions.length})</strong> atau <strong>Terverifikasi (${solvedQuestions.length})</strong>.`;
+        emptyMessage = `Semua pertanyaan bertopik <strong>#${escapeHtml(appState.activeTag)}</strong> sudah memiliki usulan solusi koding dari tutor (0 belum dijawab). Silakan periksa tab <strong>Menunggu Pengesahan (${pendingQuestions.length})</strong> atau <strong>Selesai (${solvedQuestions.length})</strong>.`;
         emptyCta = `<div style="margin-top:12px"><button class="btn-primary" data-action="set-admin-content-filter" data-filter="all" style="padding:6px 14px;font-size:12px">Lihat Semua Topik #${escapeHtml(appState.activeTag)} (${totalQuestions})</button></div>`;
       } else if (contentFilter === "pending") {
         emptyMessage = `Tidak ada pertanyaan bertopik <strong>#${escapeHtml(appState.activeTag)}</strong> yang sedang menunggu pengesahan verifikasi dosen saat ini.`;
@@ -2040,7 +2053,7 @@ function renderHomeAdmin(user) {
           <!-- 2. BIRU: Menunggu Verifikasi Dosen -->
           <div class="admin-metric-card blue">
             <div style="display:flex;align-items:center;justify-content:space-between">
-              <span class="admin-metric-title">Menunggu Verifikasi (Pending)</span>
+              <span class="admin-metric-title">Menunggu Pengesahan (Pending)</span>
               ${renderIcon("messageSquare", { size: 20, color: "var(--accent)" })}
             </div>
             <div class="admin-metric-num">${pendingQuestions.length}</div>
@@ -2050,11 +2063,11 @@ function renderHomeAdmin(user) {
           <!-- 3. PUTIH: Solusi Terverifikasi -->
           <div class="admin-metric-card white">
             <div style="display:flex;align-items:center;justify-content:space-between">
-              <span class="admin-metric-title">Solusi Terverifikasi (Solved)</span>
+              <span class="admin-metric-title">Pertanyaan Selesai (Solved)</span>
               ${renderIcon("checkCircle", { size: 20, color: "var(--success)" })}
             </div>
             <div class="admin-metric-num" style="color:var(--success)">${solvedQuestions.length}</div>
-            <div class="admin-metric-desc">${appState.activeTag ? `Solusi #${escapeHtml(appState.activeTag)} disahkan secara resmi` : `Solusi tuntas &amp; disahkan secara akademis`}</div>
+            <div class="admin-metric-desc">${appState.activeTag ? `Solusi #${escapeHtml(appState.activeTag)} sudah disahkan` : `Sudah disahkan penanya, dosen, atau admin`}</div>
           </div>
         </div>
 
@@ -2073,10 +2086,10 @@ function renderHomeAdmin(user) {
                 Belum Dijawab (${openQuestions.length})
               </button>
               <button class="home-tab-btn ${contentFilter === "pending" ? "active" : ""}" data-action="set-admin-content-filter" data-filter="pending">
-                Menunggu Verifikasi (${pendingQuestions.length})
+                Menunggu Pengesahan (${pendingQuestions.length})
               </button>
               <button class="home-tab-btn ${contentFilter === "solved" ? "active" : ""}" data-action="set-admin-content-filter" data-filter="solved">
-                Terverifikasi (${solvedQuestions.length})
+                Selesai (${solvedQuestions.length})
               </button>
             </div>
           </div>
@@ -2127,7 +2140,7 @@ function renderHomeAdmin(user) {
                         <span style="font-size:12.5px;font-family:var(--font-mono);font-weight:700">${q.answers.length}</span> usulan
                       </td>
                       <td>
-                        ${renderStatusBadge(q.status)}
+                        ${renderStatusBadge(statusTampil(q))}
                       </td>
                       <td style="text-align:right">
                         <div style="display:inline-flex;gap:6px">
@@ -2188,10 +2201,29 @@ function renderDetail() {
   if (!questionItem) { appState.view = "home"; return renderHome(); }
 
   const currentUser = getCurrentUser();
-  const sortedAnswers = [...questionItem.answers].sort((a, b) => (b.isAccepted ? 1 : 0) - (a.isAccepted ? 1 : 0));
+  const adaLanjutan = questionItem.followups.length > 0;
+  const lanjutanTerakhir = adaLanjutan ? questionItem.followups[questionItem.followups.length - 1].waktu : 0;
+  const milikSaya = Boolean(currentUser.id) && currentUser.id === questionItem.authorId;
+  // Dengan pertanyaan lanjutan, thread diurutkan seperti percakapan
+  const isiThread = adaLanjutan
+    ? [...questionItem.answers, ...questionItem.followups.map(f => ({ ...f, lanjutan: true }))].sort((a, b) => a.waktu - b.waktu)
+    : [...questionItem.answers].sort((a, b) => (b.isAccepted ? 1 : 0) - (a.isAccepted ? 1 : 0));
   const tagSpans = questionItem.tags.map(tag => `<span class="meta-tag">#${escapeHtml(tag)}</span>`).join("");
 
-  const answersHtml = sortedAnswers.map(ans => {
+  const answersHtml = isiThread.map(ans => {
+    if (ans.lanjutan) {
+      return `
+        <div class="answer-card" style="border-left:4px solid var(--accent)">
+          <div class="answer-head">
+            ${renderAvatar(ans.author, questionItem.authorRole)}
+            <div class="answer-author">${escapeHtml(ans.author)} <span class="answer-tutor-tag" style="color:var(--accent);background:var(--accentSoft)">Pertanyaan lanjutan</span></div>
+            <span class="meta-fill"></span>
+            <span class="meta-author">${escapeHtml(ans.createdAt)}</span>
+          </div>
+          <p class="answer-body">${escapeHtml(ans.body)}</p>
+          ${ans.code ? renderCodeBlock(ans.code, ans.codeLang) : ""}
+        </div>`;
+    }
     // Sistem Penilaian Bintang & Ulasan (Maks 1 kali per soal)
     questionItem.ratings = questionItem.ratings || [];
     const userRatingForQuestion = questionItem.ratings.find(r => r.userId === currentUser.id);
@@ -2260,18 +2292,14 @@ function renderDetail() {
     }
 
     let acceptSolutionArea = "";
-    if (currentUser.id && currentUser.id === questionItem.authorId) {
-      if (ans.isAccepted) {
-        acceptSolutionArea = `<span style="font-size:12px;color:var(--success);font-weight:700">✓ Solusi Utama Terpilih</span>`;
-      } else if (ans.verificationStatus === "verified") {
-        acceptSolutionArea = `
-          <button class="accept-btn" data-action="accept-answer" data-qid="${escapeAttr(questionItem.id)}" data-aid="${escapeAttr(ans.id)}">
-            ${renderIcon("checkCircle", { size: 14 })} Tandai sebagai solusi resmi
-          </button>
-        `;
-      } else {
-        acceptSolutionArea = `<span style="font-size:11.5px;color:var(--textFaint);font-style:italic">⏳ Belum dapat ditandai solusi (menunggu verifikasi dosen)</span>`;
-      }
+    const bolehSahkan = (milikSaya && currentUser.id !== ans.authorId) || currentUser.role === "admin"
+      || (currentUser.role === "dosen" && ans.verificationStatus === "verified");
+    if (!ans.isAccepted && bolehSahkan && ans.verificationStatus !== "needs_revision" && ans.waktu > lanjutanTerakhir) {
+      acceptSolutionArea = `
+        <button class="accept-btn" data-action="accept-answer" data-aid="${escapeAttr(ans.id)}">
+          ${renderIcon("checkCircle", { size: 14 })} Sahkan &amp; Selesaikan
+        </button>
+      `;
     }
 
     let revisionHistoryBadge = "";
@@ -2296,8 +2324,8 @@ function renderDetail() {
           </div>
           <span class="meta-fill"></span>
           ${revisionHistoryBadge}
-          ${renderVerificationBadge(ans.verificationStatus)}
-          ${ans.isAccepted ? `<span class="answer-accepted-tag">${renderIcon("checkCircle", { size: 14 })} Solusi Terverifikasi</span>` : ""}
+          ${ans.isAccepted && ans.verificationStatus === "pending" ? "" : renderVerificationBadge(ans.verificationStatus)}
+          ${ans.isAccepted ? `<span class="answer-accepted-tag">${renderIcon("checkCircle", { size: 14 })} Disahkan${ans.acceptedBy ? ` oleh ${escapeHtml(ans.acceptedBy)}` : ""}</span>` : ""}
         </div>
 
         <!-- Rata-rata Bintang Jawaban -->
@@ -2362,7 +2390,7 @@ function renderDetail() {
     `;
   }).join("");
 
-  const answersSection = questionItem.answers.length === 0
+  const answersSection = isiThread.length === 0
     ? `<div class="no-answers">Belum ada tanggapan. Jadilah peer tutor pertama yang membantu!</div>`
     : answersHtml;
 
@@ -2387,7 +2415,7 @@ function renderDetail() {
       <button class="back-btn" data-action="go-home">${renderIcon("arrowLeft", { size: 15 })} Kembali ke dashboard</button>
 
       <div class="question-panel">
-        <div class="panel-tags">${renderStatusBadge(questionItem.status)}${tagSpans}</div>
+        <div class="panel-tags">${renderStatusBadge(statusTampil(questionItem))}${tagSpans}</div>
         <h1>${escapeHtml(questionItem.title)}</h1>
         <div class="panel-author">
           ${renderAvatar(questionItem.author, questionItem.authorRole || "penanya")}
@@ -2426,13 +2454,13 @@ function renderDetail() {
         <div class="answer-form">
           <div class="answer-form-head">
             ${renderIcon("graduationCap", { size: 16, color: "var(--accent)" })}
-            <span>Tulis tanggapan / solusi sebagai <strong>${escapeHtml(currentUser.name)} (${currentUser.roleLabel})</strong></span>
+            <span>${milikSaya ? "Masih bingung? Tanya lagi di thread ini" : `Tulis tanggapan / solusi sebagai <strong>${escapeHtml(currentUser.name)} (${currentUser.roleLabel})</strong>`}</span>
           </div>
-          <textarea id="answer-body-input" rows="3" placeholder="Jelaskan solusi atau tanggapan Anda..." style="margin-bottom:10px">${escapeHtml(appState.answerBody)}</textarea>
+          <textarea id="answer-body-input" rows="3" placeholder="${milikSaya ? "Tulis pertanyaan lanjutan Anda..." : "Jelaskan solusi atau tanggapan Anda..."}" style="margin-bottom:10px">${escapeHtml(appState.answerBody)}</textarea>
           ${codeFieldHtml}
           <button class="send-btn" data-action="submit-answer" ${canSend ? "" : "disabled"}
             style="background:${canSend ? "var(--accent)" : "var(--panelAlt)"};color:${canSend ? "var(--accentText)" : "var(--textFaint)"};cursor:${canSend ? "pointer" : "not-allowed"}">
-            ${renderIcon("send", { size: 14 })} Kirim tanggapan
+            ${renderIcon("send", { size: 14 })} ${milikSaya ? "Kirim pertanyaan lanjutan" : "Kirim tanggapan"}
           </button>
         </div>
       ` : "")}
@@ -2491,7 +2519,7 @@ function renderAsk() {
             ${matches.map(m => `
               <button data-action="open-question" data-id="${escapeAttr(m.id)}" style="background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;text-align:left;cursor:pointer;display:flex;align-items:center;gap:8px">
                 <span style="font-size:12.5px;font-weight:600;color:var(--text);flex:1">${escapeHtml(m.title)}</span>
-                ${renderStatusBadge(m.status)}
+                ${renderStatusBadge(statusTampil(m))}
               </button>
             `).join("")}
           </div>
@@ -4800,8 +4828,24 @@ document.addEventListener("click", async e => {
     }
 
     case "accept-answer": {
-      const aid = target.getAttribute("data-aid");
-      if (await kirimKeDb(() => db.rpc("terima_solusi", { p_answer: aid }))) render();
+      openConfirmModal(
+        "Sahkan Jawaban Ini?",
+        "Jawaban akan ditandai sah dan pertanyaan berstatus <strong>Selesai</strong>. Penanya tetap bisa bertanya lagi di thread ini.",
+        "submit-accept-answer",
+        "Ya, Sahkan & Selesaikan",
+        "btn-primary",
+        "checkCircle"
+      );
+      appState.activeModal.targetAid = target.getAttribute("data-aid");
+      break;
+    }
+
+    case "submit-accept-answer": {
+      const modal = appState.activeModal;
+      if (!modal || !modal.targetAid) break;
+      if (!(await kirimKeDb(() => db.rpc("terima_solusi", { p_answer: modal.targetAid })))) break;
+      appState.notification = "Jawaban disahkan dan pertanyaan berstatus <strong>Selesai</strong>!";
+      closeModal();
       break;
     }
 
@@ -4825,7 +4869,9 @@ document.addEventListener("click", async e => {
         code: appState.showCodeField ? appState.answerCode : "",
         code_lang: appState.answerLang,
       };
-      if (!(await kirimKeDb(() => db.from("answers").insert(jawabanBaru)))) break;
+      const pertanyaan = appState.questions.find(q => q.id === appState.activeId);
+      const tabel = pertanyaan && pertanyaan.authorId === appState.currentUserId ? "question_followups" : "answers";
+      if (!(await kirimKeDb(() => db.from(tabel).insert(jawabanBaru)))) break;
       resetAnswerForm();
       render();
       break;
