@@ -141,6 +141,12 @@ function formatWaktu(isoString) {
   return waktu.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
 }
 
+const NOMINAL_TRAKTIR = [5000, 10000, 20000];
+
+function formatRupiah(nominal) {
+  return "Rp" + Number(nominal).toLocaleString("id-ID");
+}
+
 function bahasaAman(bahasa) {
   return SUPPORTED_LANGS.includes(bahasa) ? bahasa : "python";
 }
@@ -183,7 +189,7 @@ async function ambil(query) {
 
 async function muatSemuaData() {
   const uid = appState.currentUserId;
-  const [profil, pertanyaan, lanjutan, jawaban, revisi, rating, pribadi, bimbingan, notifikasi] = await Promise.all([
+  const [profil, pertanyaan, lanjutan, jawaban, revisi, rating, pribadi, bimbingan, notifikasi, traktiran] = await Promise.all([
     ambil(db.from("profiles").select("*").order("created_at")),
     ambil(db.from("questions").select("*").order("created_at", { ascending: false })),
     ambil(db.from("question_followups").select("*").order("created_at")),
@@ -193,6 +199,7 @@ async function muatSemuaData() {
     uid ? ambil(db.from("profile_private").select("*")) : [],
     uid ? ambil(db.from("bimbingan").select("*").order("created_at", { ascending: false })) : [],
     uid ? ambil(db.from("notifications").select("*").order("created_at", { ascending: false }).limit(50)) : [],
+    uid ? ambil(db.from("traktiran").select("*").order("created_at", { ascending: false })) : [],
   ]);
 
   const petaPribadi = new Map(pribadi.map(p => [p.id, p]));
@@ -231,6 +238,9 @@ async function muatSemuaData() {
       acceptedBy: a.accepted_by ? `${nama(a.accepted_by)} (${LABEL_PENGESAH[peran(a.accepted_by)]})` : "",
       verifier: a.verifier_id ? nama(a.verifier_id) : null, verifiedAt: formatWaktu(a.verified_at),
       postNote: a.post_note, revisionNote: a.revision_note,
+      traktiran: traktiran.filter(t => t.answer_id === a.id).map(t => ({
+        dariId: t.dari_id, dari: nama(t.dari_id), nominal: t.nominal, pesan: t.pesan,
+      })),
       revisions: revisi.filter(r => r.answer_id === a.id).map(r => ({
         id: r.id, body: r.body, code: r.code, codeLang: bahasaAman(r.code_lang), revisionNote: r.revision_note,
         verifier: r.verifier_id ? nama(r.verifier_id) : null, createdAt: formatWaktu(r.created_at),
@@ -253,6 +263,7 @@ async function muatSemuaData() {
     preferensiWaktu: b.preferensi_waktu, catatan: b.catatan,
     jadwal: b.jadwal || "", tempat: b.tempat || "", meetUrl: b.meet_url || "",
   }));
+  appState.totalTraktiran = traktiran.filter(t => t.untuk_id === uid).reduce((jumlah, t) => jumlah + t.nominal, 0);
   appState.notifications = notifikasi.map(n => ({
     id: n.id, title: n.title, message: n.message, type: n.type, linkType: n.link_type,
     targetId: n.target_id, read: n.read, time: formatWaktu(n.created_at),
@@ -334,6 +345,7 @@ const appState = {
   questions: [],
   auditLogs: [],
   bimbinganList: [],
+  totalTraktiran: 0, // total Traktir Pindor (simulasi) yang diterima akun ini
   notifications: [],
   showNotifDropdown: false,
   currentUserId: null,
@@ -372,6 +384,7 @@ function jadiTamu() {
   appState.activeModal = null;
   appState.showNotifDropdown = false;
   appState.bimbinganList = [];
+  appState.totalTraktiran = 0;
   appState.notifications = [];
   appState.auditLogs = [];
 }
@@ -1490,6 +1503,15 @@ function renderHomeTutor(user) {
           <div class="stat-card-val">${appState.questions.length}</div>
           <div class="stat-card-desc">Seluruh arsip thread diskusi</div>
         </div>
+
+        <div class="stat-card">
+          <div class="stat-card-header">
+            <span class="stat-card-label">Traktiran Pindor</span>
+            <div class="stat-card-icon yellow" style="font-size:18px">🎁</div>
+          </div>
+          <div class="stat-card-val" style="font-size:24px">${formatRupiah(appState.totalTraktiran)}</div>
+          <div class="stat-card-desc">Apresiasi dari penanya (simulasi)</div>
+        </div>
       </div>
 
       <!-- Banner Filter Topik Aktif (Jika filter dipilih dari Sidebar Kiri) -->
@@ -1870,7 +1892,7 @@ function renderHomeAdmin(user) {
           if (currentActionFilter === "answers") return act === "KIRIM_JAWABAN";
           if (currentActionFilter === "verifications") return act === "VERIFIKASI_SOLUSI" || act === "TANDAI_SOLUSI";
           if (currentActionFilter === "revisions") return act === "MINTA_REVISI" || act === "KIRIM_REVISI";
-          if (currentActionFilter === "ratings") return act === "RATING_BINTANG" || act === "RATING_JAWABAN";
+          if (currentActionFilter === "ratings") return act === "RATING_BINTANG" || act === "TRAKTIR_TUTOR";
           if (currentActionFilter === "moderation") return act === "MODERASI_HAPUS_PERTANYAAN";
         } else if (activeSubTab === "bimbingan_les") {
           if (currentActionFilter === "req_bimbingan") return act === "REQUEST_BIMBINGAN" || act === "AJUKAN_BIMBINGAN";
@@ -1902,7 +1924,7 @@ function renderHomeAdmin(user) {
         <option value="answers" ${currentActionFilter === "answers" ? "selected" : ""}>Jawaban Tutor Masuk</option>
         <option value="verifications" ${currentActionFilter === "verifications" ? "selected" : ""}>Verifikasi Sah Dosen</option>
         <option value="revisions" ${currentActionFilter === "revisions" ? "selected" : ""}>Catatan Revisi &amp; Koreksi</option>
-        <option value="ratings" ${currentActionFilter === "ratings" ? "selected" : ""}>Penilaian &amp; Rating Bintang</option>
+        <option value="ratings" ${currentActionFilter === "ratings" ? "selected" : ""}>Rating Bintang &amp; Traktiran</option>
         <option value="moderation" ${currentActionFilter === "moderation" ? "selected" : ""}>Moderasi Pertanyaan</option>
       `;
     } else {
@@ -2302,6 +2324,20 @@ function renderDetail() {
       `;
     }
 
+    // Traktir Pindor selalu opsional; tombolnya menonjol setelah jawaban disahkan
+    const bolehTraktir = milikSaya && ans.authorRole === "tutor" && ans.authorId !== currentUser.id
+      && !ans.traktiran.some(t => t.dariId === currentUser.id);
+    const traktirButton = bolehTraktir ? `
+      <button class="${ans.isAccepted ? "btn-yellow" : "btn-outline"}" data-action="open-traktir" data-aid="${escapeAttr(ans.id)}" title="Apresiasi untuk tutor (simulasi, opsional)" style="padding:6px 12px;font-size:12px;border-radius:8px">
+        🎁 Traktir Pindor
+      </button>
+    ` : "";
+    const traktiranHtml = ans.traktiran.map(t => `
+      <div class="review-item-box" style="margin-top:10px;background:var(--accentYellowSoft);color:var(--accentYellowText)">
+        🎁 <strong>${t.dariId === currentUser.id ? "Anda" : escapeHtml(t.dari)}</strong> mentraktir Pindor <strong>${formatRupiah(t.nominal)}</strong> (simulasi)${t.pesan ? `: "${escapeHtml(t.pesan)}"` : ""}
+      </div>
+    `).join("");
+
     let revisionHistoryBadge = "";
     if (ans.revisions && ans.revisions.length > 0) {
       const revCount = ans.revisions.length;
@@ -2379,8 +2415,11 @@ function renderDetail() {
           </div>
         ` : ""}
 
+        ${traktiranHtml}
+
         <div class="answer-footer" style="margin-top:12px;gap:10px;flex-wrap:wrap">
           ${ratingButtonArea}
+          ${traktirButton}
           ${dosenActionButtons}
           ${tutorRevisionButton}
           <span style="flex:1"></span>
@@ -2958,6 +2997,42 @@ function renderModal() {
             <button class="btn-primary" data-action="submit-rate-answer" style="background:var(--accentYellow);color:#161a23;font-weight:700">
               ${renderIcon("star", { size: 14, color: "#161a23" })} Kirim Penilaian Bintang
             </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (m.type === "traktir") {
+    return `
+      <div class="modal-overlay" data-action="close-modal-backdrop">
+        <div class="modal-card" style="max-width:460px">
+          <div class="modal-header">
+            <h3 class="modal-title"><span>🎁 Traktir Pindor untuk ${escapeHtml(m.tutorName)}</span></h3>
+            <button class="modal-close-btn" data-action="close-modal" title="Tutup">
+              ${renderIcon("x", { size: 16 })}
+            </button>
+          </div>
+          <div class="modal-body">
+            <div style="background:var(--accentSoft);padding:10px 14px;border-radius:10px;font-size:12.5px;line-height:1.55">
+              <strong>Ini hanya simulasi.</strong> Tidak ada uang asli yang dibayar atau dipindahkan. Traktiran bersifat sukarela.
+              ${m.isAccepted ? "" : "<br/>Jawaban ini belum disahkan, tetapi Anda tetap boleh mentraktir."}
+            </div>
+            <div>
+              <label class="modal-label" for="modal-traktir-nominal">Nominal (Rp) <span style="color:var(--danger)">*</span></label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                ${NOMINAL_TRAKTIR.map(n => `<button type="button" class="star-select-btn" data-action="pilih-nominal" data-nominal="${n}">${formatRupiah(n)}</button>`).join("")}
+              </div>
+              <input type="text" inputmode="numeric" id="modal-traktir-nominal" class="modal-input" placeholder="Atau ketik sendiri, contoh: 15000" />
+            </div>
+            <div>
+              <label class="modal-label" for="modal-traktir-pesan">Pesan untuk Tutor (Opsional)</label>
+              <input type="text" id="modal-traktir-pesan" class="modal-input" maxlength="200" placeholder="Contoh: Makasih, sangat membantu!" />
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-outline" data-action="close-modal">Tidak Jadi</button>
+            <button class="btn-yellow" data-action="submit-traktir">Kirim Traktiran</button>
           </div>
         </div>
       </div>
@@ -4845,6 +4920,32 @@ document.addEventListener("click", async e => {
       if (!modal || !modal.targetAid) break;
       if (!(await kirimKeDb(() => db.rpc("terima_solusi", { p_answer: modal.targetAid })))) break;
       appState.notification = "Jawaban disahkan dan pertanyaan berstatus <strong>Selesai</strong>!";
+      closeModal();
+      break;
+    }
+
+    case "open-traktir": {
+      const aid = target.getAttribute("data-aid");
+      const jawaban = appState.questions.flatMap(q => q.answers).find(a => a.id === aid);
+      if (jawaban) openModal({ type: "traktir", aid, tutorName: jawaban.author, isAccepted: jawaban.isAccepted });
+      break;
+    }
+
+    case "pilih-nominal":
+      document.getElementById("modal-traktir-nominal").value = target.getAttribute("data-nominal");
+      break;
+
+    case "submit-traktir": {
+      const modal = appState.activeModal;
+      if (!modal || !modal.aid) break;
+      const nominal = Number(document.getElementById("modal-traktir-nominal").value.replace(/[^0-9]/g, ""));
+      const pesan = document.getElementById("modal-traktir-pesan").value.trim();
+      if (nominal < 1000 || nominal > 1000000) {
+        tampilkanError("Nominal traktiran harus antara Rp1.000 dan Rp1.000.000.");
+        break;
+      }
+      if (!(await kirimKeDb(() => db.rpc("traktir_tutor", { p_answer: modal.aid, p_nominal: nominal, p_pesan: pesan })))) break;
+      appState.notification = `Traktiran <strong>${formatRupiah(nominal)}</strong> (simulasi) untuk <strong>${escapeHtml(modal.tutorName)}</strong> terkirim. Terima kasih!`;
       closeModal();
       break;
     }
