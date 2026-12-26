@@ -1,4 +1,6 @@
-const PRODUCTION = window.location.pathname.toLowerCase().startsWith("/rpl-kel-8-/");
+const ALAMAT = (window.location.hostname + window.location.pathname).toLowerCase();
+const DI_LAPTOP = ["", "localhost", "127.0.0.1"].includes(window.location.hostname);
+const PRODUCTION = !DI_LAPTOP && !ALAMAT.includes("staging");
 
 const SUPABASE_URL = PRODUCTION
   ? "https://mmtlvtbsgsmroqmxkilv.supabase.co"
